@@ -460,24 +460,93 @@ class FastSSHSession:
             raise AIOSSHFileDownloadError(f"Download failed: {e}", code="DOWNLOAD_ERROR", cause=e) from e
 
     async def stream_command(self, command: str, timeout: int = 300) -> AsyncIterator[str]:
-        """Execute a command and stream stdout line by line with timeout protection."""
+        """Execute a command and stream stdout line by line with timeout protection.
+
+        The timeout bounds the whole stream, not individual lines.  The
+        remote process is read by a dedicated pump task and bridged to the
+        caller through a 1-slot queue, so the deadline is enforced here in
+        the consumer's control flow.  (The previous implementation used
+        ``asyncio.timeout()`` inside the generator body — that manipulates
+        cancellation on the *caller's* task, so when it expired while the
+        consumer was busy between lines, a bare CancelledError leaked into
+        the consumer instead of the documented AIOSSHCommandTimeoutError.)
+        """
         if not self.is_connected:
             raise AIOSSHSessionExpiredError("Cannot stream: session not connected", code="SESSION_NOT_CONNECTED")
 
         InputValidator.validate_command(command)
 
-        try:
-            async with asyncio.timeout(timeout):  # Python 3.11+ timeout context
+        loop = asyncio.get_running_loop()
+        # 1 slot keeps the backpressure the old async-for had: the pump only
+        # reads the next line once the consumer asked for it.
+        queue: asyncio.Queue = asyncio.Queue(maxsize=1)
+        pump_error: list[BaseException] = []
+
+        async def _pump() -> None:
+            try:
                 async with self._connection.create_process(command) as process:  # type: ignore[union-attr]
                     async for line in process.stdout:
-                        yield line.rstrip("\n")
-        except TimeoutError as e:
-            raise AIOSSHCommandTimeoutError(
+                        await queue.put(line)
+            except Exception as e:
+                pump_error.append(e)  # surface transport errors to the consumer
+
+        def _timeout_error() -> AIOSSHCommandTimeoutError:
+            return AIOSSHCommandTimeoutError(
                 f"Stream command timed out after {timeout}s", code="STREAM_TIMEOUT",
-                command=command[:200], cause=e
-            ) from e
-        except Exception as e:
-            raise AIOSSHCommandError(f"Command streaming failed: {e}", code="STREAM_ERROR", command=command[:200], cause=e) from e
+                command=command[:200]
+            )
+
+        def _stream_error(err: BaseException) -> AIOSSHCommandError:
+            return AIOSSHCommandError(
+                f"Command streaming failed: {err}", code="STREAM_ERROR",
+                command=command[:200], cause=err
+            )
+
+        pump = asyncio.create_task(_pump())
+        self._last_used = datetime.now(UTC)
+        self._stats["commands_executed"] += 1
+
+        deadline = loop.time() + timeout
+        try:
+            while True:
+                # checked on every iteration, not only when blocking — a slow
+                # consumer draining already-queued lines must hit it too
+                if loop.time() >= deadline:
+                    raise _timeout_error()
+                # drain whatever is already queued before blocking, so the
+                # last lines of a just-finished command are never lost
+                try:
+                    item = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    if pump.done():
+                        if pump_error:
+                            raise _stream_error(pump_error[0]) from pump_error[0]
+                        break
+                    # wait on the pump too — a bare get() would hang forever
+                    # when the pump dies without putting anything new
+                    getter = asyncio.ensure_future(queue.get())
+                    done, _ = await asyncio.wait(
+                        {getter, pump}, timeout=deadline - loop.time(),
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    if getter not in done:
+                        getter.cancel()
+                        if pump in done:
+                            if pump_error:
+                                raise _stream_error(pump_error[0]) from pump_error[0]
+                            break
+                        raise _timeout_error()
+                    item = getter.result()
+                # remote lines end in "\n" but over a PTY (and from some
+                # servers) they come as "\r\n" — a bare "\r" left on the
+                # line makes print(line) output look mangled
+                yield item.removesuffix("\r\n").removesuffix("\n")
+        finally:
+            pump.cancel()
+            try:
+                await pump
+            except asyncio.CancelledError:
+                pass
 
     async def close(self) -> None:
         async with self._lock:

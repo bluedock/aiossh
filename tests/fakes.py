@@ -96,17 +96,57 @@ class FakeProcess:
         return False
 
 
+class HangingProcess:
+    """stdout that never yields — stands in for a command that hangs."""
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    @property
+    def stdout(self):
+        async def gen():
+            await asyncio.sleep(9999)
+            yield ""  # pragma: no cover
+        return gen()
+
+
+class SlowLinesProcess:
+    """FakeProcess that dribbles out its lines with a delay between them."""
+
+    def __init__(self, lines, delay=0.01):
+        self._lines = lines
+        self._delay = delay
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+    @property
+    def stdout(self):
+        async def gen():
+            for line in self._lines:
+                await asyncio.sleep(self._delay)
+                yield line
+        return gen()
+
+
 class FakeConnection:
     """Drop-in fake for asyncssh.SSHClientConnection used by FastSSHSession."""
 
     def __init__(self, command_handler=None, sftp=None, stream_lines=None,
-                 hang_forever=False):
+                 hang_forever=False, process=None):
         self._closed = False
         self.executed_commands = []
         self._command_handler = command_handler or (lambda cmd: asyncssh.SSHCompletedProcess("ok\n", "", 0))
         self._sftp = sftp or FakeSFTP()
         self._stream_lines = stream_lines or ["line1", "line2"]
         self._hang_forever = hang_forever
+        self._process = process
 
     def is_closed(self):
         return self._closed
@@ -128,6 +168,8 @@ class FakeConnection:
 
     def create_process(self, command):
         self.executed_commands.append(command)
+        if self._process is not None:
+            return self._process
         return FakeProcess(self._stream_lines)
 
     def start_sftp_client(self):

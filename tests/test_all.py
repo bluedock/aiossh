@@ -6,9 +6,11 @@ fake asyncssh module (tests/fakes.py + mocks/asyncssh) stands in for the
 real SSH transport. `cryptography` is the real library (installed), so
 file_manager.py's encryption path is exercised for real.
 """
+import asyncio
 import os
 import shlex
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -19,7 +21,7 @@ sys.path.insert(0, str(HERE / "_fake_asyncssh"))     # fake `asyncssh` package
 sys.path.insert(0, str(HERE.parent / "src"))         # real aiossh package
 
 import asyncssh  # the fake
-from fakes import FakeConnection, FakeSFTP
+from fakes import FakeConnection, FakeSFTP, HangingProcess, SlowLinesProcess
 
 from aiossh.core import AIOSSH
 from aiossh.core.pool import ConnectionPool, PoolConfig
@@ -134,32 +136,79 @@ class TestFastSSHSession(unittest.IsolatedAsyncioTestCase):
         sftp = FakeSFTP(free_bytes=10)  # far smaller than the file we upload
         conn = FakeConnection(sftp=sftp)
         session = make_session(conn)
-        local = Path("/tmp/aiossh_test_upload.bin")
-        local.write_bytes(os.urandom(1000))
-        with self.assertRaises(AIOSSHFileDiskFullError):
-            await session.upload_file(str(local), "/remote/file.bin")
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "aiossh_test_upload.bin"
+            local.write_bytes(os.urandom(1000))
+            with self.assertRaises(AIOSSHFileDiskFullError):
+                await session.upload_file(str(local), "/remote/file.bin")
 
     async def test_upload_download_roundtrip(self):
         sftp = FakeSFTP()
         conn = FakeConnection(sftp=sftp)
         session = make_session(conn)
-        local = Path("/tmp/aiossh_test_roundtrip.bin")
         payload = os.urandom(4096)
-        local.write_bytes(payload)
 
-        up = await session.upload_file(str(local), "/remote/roundtrip.bin")
-        self.assertTrue(up["success"])
+        with tempfile.TemporaryDirectory() as tmp:
+            local = Path(tmp) / "aiossh_test_roundtrip.bin"
+            local.write_bytes(payload)
 
-        dest = Path("/tmp/aiossh_test_roundtrip_out.bin")
-        down = await session.download_file("/remote/roundtrip.bin", str(dest))
-        self.assertTrue(down["success"])
-        self.assertEqual(dest.read_bytes(), payload)
+            up = await session.upload_file(str(local), "/remote/roundtrip.bin")
+            self.assertTrue(up["success"])
+
+            dest = Path(tmp) / "aiossh_test_roundtrip_out.bin"
+            down = await session.download_file("/remote/roundtrip.bin", str(dest))
+            self.assertTrue(down["success"])
+            self.assertEqual(dest.read_bytes(), payload)
 
     async def test_stream_command_yields_lines(self):
         conn = FakeConnection(stream_lines=["a\n", "b\n", "c\n"])
         session = make_session(conn)
         lines = [line async for line in session.stream_command("tail -f x")]
         self.assertEqual(lines, ["a", "b", "c"])
+
+    async def test_stream_command_strips_crlf(self):
+        # over a PTY (and from some servers) lines come as \r\n — the \r
+        # must not survive, print(line) would look mangled otherwise
+        conn = FakeConnection(stream_lines=["hello\r\n", "world\r\n", "ok\n"])
+        session = make_session(conn)
+        lines = [line async for line in session.stream_command("run")]
+        self.assertEqual(lines, ["hello", "world", "ok"])
+
+    async def test_stream_command_timeout_raises_stream_timeout(self):
+        conn = FakeConnection(process=HangingProcess())
+        session = make_session(conn)
+        with self.assertRaises(AIOSSHCommandTimeoutError) as cm:
+            async for _ in session.stream_command("tail -f x", timeout=0.05):
+                pass
+        self.assertEqual(cm.exception.code, "STREAM_TIMEOUT")
+
+    async def test_stream_timeout_surfaces_when_consumer_is_slow(self):
+        # the timeout must reach the consumer as AIOSSHCommandTimeoutError even
+        # when it expires while the consumer is busy between lines — not as a
+        # stray CancelledError on the consumer's task
+        proc = SlowLinesProcess(["l1\r\n", "l2\r\n", "l3\r\n"], delay=0.01)
+        conn = FakeConnection(process=proc)
+        session = make_session(conn)
+
+        async def consume():
+            async for _ in session.stream_command("tail -f x", timeout=0.05):
+                await asyncio.sleep(0.2)
+
+        with self.assertRaises(AIOSSHCommandTimeoutError):
+            await asyncio.wait_for(consume(), timeout=5)
+
+    async def test_stream_break_stops_cleanly(self):
+        # bailing out early must not leave the pump task (or anything else)
+        # hanging around
+        conn = FakeConnection(stream_lines=["a\r\n", "b\r\n", "c\r\n"])
+        session = make_session(conn)
+        gen = session.stream_command("tail -f x")
+        got = []
+        async for line in gen:
+            got.append(line)
+            break
+        await gen.aclose()
+        self.assertEqual(got, ["a"])
 
 
 # ───────────────────────── ConnectionPool ─────────────────────────

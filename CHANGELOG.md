@@ -4,6 +4,28 @@ All notable changes to this project are documented in this file. Each entry
 describes the specific behavior that changed and, where relevant, the file
 or component it affects.
 
+## [1.1.5] - 2026-12-11
+
+### Fixed
+
+- `stream_command()` left a bare `\r` at the end of every line when the
+  remote side sends CRLF (happens over a PTY and from some servers).
+  Only `\n` was stripped before, so `print(line)` output looked mangled.
+  Lines now get a single trailing `\r\n` or `\n` removed.
+- `stream_command()` ran under `asyncio.timeout()` inside the generator
+  body, which ties the timeout to the *caller's* task. If it expired
+  while the consumer was busy between lines, the consumer got a stray
+  `CancelledError` instead of the documented `AIOSSHCommandTimeoutError`
+  (code `STREAM_TIMEOUT`) — the whole point of the timeout. The remote
+  process is now read by a small pump task into a 1-slot queue and the
+  deadline is checked on the consumer side, so the error always surfaces
+  where it should. Bailing out of the loop early also shuts the pump
+  down deterministically now instead of waiting for GC.
+- `stream_command()` counts toward `stats["commands_executed"]` now,
+  same as `execute()` always did.
+- Tests wrote scratch files under a hardcoded `/tmp` and broke on
+  Windows; they use `tempfile.TemporaryDirectory` now.
+
 ## [1.1.3] - 2026-07-19
 
 ### Added
