@@ -9,7 +9,7 @@ AIOSSH هي مكتبة عميل SSH غير متزامن (async) للغة Python�
 وتسجيل الجلسات وإعادة تشغيلها، وتنفيذ الأوامر داخل حاويات Docker، ومساعدات إشعارات
 (webhook).
 
-الإصدار الحالي: **١.١.٤**. للاطّلاع على سجل التغييرات الكامل راجع
+الإصدار الحالي: **١.١.٥**. للاطّلاع على سجل التغييرات الكامل راجع
 [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
@@ -61,6 +61,9 @@ pip install "aiossh[web]"
 ```bash
 pip install aiossh
 
+# أو تثبيت أحدث نسخة مباشرة من GitHub
+pip install git+https://github.com/bluedock/aiossh.git
+
 # مع دعم webhook (Discord / Telegram / webhook HTTP عام)
 pip install "aiossh[web]"
 
@@ -93,7 +96,7 @@ asyncio.run(main())
 ## بنية المشروع
 
 ```
-aiossh-1.1.3/
+aiossh-1.1.5/
 ├── src/aiossh/
 │   ├── __init__.py             # واجهة API العامة (تصديرات بتحميل كسول)
 │   ├── core/                   # العميل الأساسي والجلسة والتجميع

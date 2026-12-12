@@ -9,7 +9,7 @@ storage, SSH tunneling, high-speed parallel file transfer, session
 recording/replay, Docker command execution, and webhook notification
 helpers.
 
-Current version: **1.1.3**. See [`CHANGELOG.md`](CHANGELOG.md) for a
+Current version: **1.1.5**. See [`CHANGELOG.md`](CHANGELOG.md) for a
 detailed history of changes.
 
 ---
@@ -60,6 +60,9 @@ raising an exception.
 
 ```bash
 pip install aiossh
+
+# Or the latest version straight from GitHub
+pip install git+https://github.com/bluedock/aiossh.git
 
 # With webhook support (Discord/Telegram/generic HTTP webhooks)
 pip install "aiossh[web]"

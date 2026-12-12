@@ -9,7 +9,7 @@ pool)، اعتبارسنجی ورودی، ذخیره‌سازی رمزنگاری
 انتقال موازی و پرسرعت فایل، ضبط و بازپخش نشست، اجرای فرمان درون کانتینر داکر،
 و کمک‌کننده‌های ارسال اعلان (webhook).
 
-نسخهٔ فعلی: **۱.۱.۴**. برای تاریخچهٔ کامل تغییرات به [`CHANGELOG.md`](CHANGELOG.md)
+نسخهٔ فعلی: **۱.۱.۵**. برای تاریخچهٔ کامل تغییرات به [`CHANGELOG.md`](CHANGELOG.md)
 مراجعه کنید.
 
 ---
@@ -62,6 +62,9 @@ pip install "aiossh[web]"
 ```bash
 pip install aiossh
 
+# یا نصب آخرین نسخه مستقیم از گیت‌هاب
+pip install git+https://github.com/bluedock/aiossh.git
+
 # همراه با پشتیبانی webhook (دیسکورد/تلگرام/webhook عمومی HTTP)
 pip install "aiossh[web]"
 
@@ -95,7 +98,7 @@ asyncio.run(main())
 ## ساختار پروژه
 
 ```
-aiossh-1.1.3/
+aiossh-1.1.5/
 ├── src/aiossh/
 │   ├── __init__.py             # سطح API عمومی (خروجی‌های با بارگذاری تنبل)
 │   ├── core/                   # کلاینت اصلی، نشست و استخر
